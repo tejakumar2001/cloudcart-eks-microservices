@@ -1,0 +1,94 @@
+name: cloudcart-ci
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - '.github/workflows/ci.yaml'
+  pull_request:
+    branches: [main]
+permissions:
+  contents: write
+  id-token: write
+env:
+  AWS_REGION: ap-south-1
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [frontend, user-service, product-service, order-service, payment-service, notification-service]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: pip install -r services/${{ matrix.service }}/requirements-dev.txt
+      - name: Run unit tests
+        working-directory: services/${{ matrix.service }}
+        run: PYTHONPATH=. pytest -q tests
+  build-test-scan-push:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [frontend, user-service, product-service, order-service, payment-service, notification-service]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $REGISTRY/${{ matrix.service }}:$IMAGE_TAG services/${{ matrix.service }}
+          docker save $REGISTRY/${{ matrix.service }}:$IMAGE_TAG -o image.tar
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          input: image.tar
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+      - name: Push image to ECR
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker push $REGISTRY/${{ matrix.service }}:$IMAGE_TAG
+  update-gitops:
+    if: github.event_name == 'push'
+    needs: build-test-scan-push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: imranismail/setup-kustomize@v2
+      - name: Update image tags
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          cd deploy/overlays/prod
+          for service in frontend user-service product-service order-service payment-service notification-service; do
+            kustomize edit set image $service=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$service:$IMAGE_TAG
+          done
+      - name: Commit GitOps change
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add deploy/overlays/prod/kustomization.yaml
+          git commit -m "deploy: update images to $GITHUB_SHA" || exit 0
+          git push

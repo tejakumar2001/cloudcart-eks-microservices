@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cloudcart
+resources:
+  - ../../base
+images:
+  - name: frontend
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/frontend
+    newTag: bootstrap
+  - name: user-service
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/user-service
+    newTag: bootstrap
+  - name: product-service
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/product-service
+    newTag: bootstrap
+  - name: order-service
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/order-service
+    newTag: bootstrap
+  - name: payment-service
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/payment-service
+    newTag: bootstrap
+  - name: notification-service
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/notification-service
+    newTag: bootstrap
